@@ -1,7 +1,21 @@
 <script>
-  import { GOOGLE_SHEET_API_URL } from './lib/config.js';
+  import {
+  submitCustomerOrder,
+  trackCustomerOrder
+} from './lib/utils/api';
+
+  import AdminLogin from './lib/components/AdminLogin.svelte';
+  import {
+  getAdminDashboard,
+  approveCustomerOrder,
+  updateCustomerOrderStatus,
+  recordCustomerPayment,
+  getCustomerPaymentHistory,
+  getProductionOrders
+} from './lib/utils/api';
 
   let page = $state('home');
+  let isAdminLoggedIn = $state(false);
   let requestName = $state('');
   let requestPhone = $state('');
   let requestItem = $state('');
@@ -14,6 +28,31 @@
   let loading = $state(false);
   let error = $state('');
   let order = $state(null);
+  let dashboardData = $state(null);
+  let dashboardLoading = $state(false);
+  let dashboardError = $state('');
+  // Payment form states
+  let paymentOrder = $state(null);
+  let paymentTotal = $state('');
+  let paymentAmount = $state('');
+  let paymentMethod = $state('Cash');
+  let paymentNotes = $state('');
+  let paymentSaving = $state(false);
+  // Payment history states
+  let paymentHistory = $state([]);
+  let paymentHistoryTotal = $state(0);
+  let paymentHistoryLoading = $state(false);
+  let paymentHistoryError = $state('');
+  let showPaymentHistory = $state(false);
+  // Payment history filters
+let paymentSearch = $state('');
+let paymentMethodFilter = $state('All');
+let paymentDateFilter = $state('');
+// Production board states
+let productionOrders = $state([]);
+let productionLoading = $state(false);
+let productionError = $state('');
+let showProductionBoard = $state(false);
 
   const steps = ['Order received', 'Design & approval', 'In production', 'Quality check', 'Ready / dispatched'];
   const services = [
@@ -30,67 +69,92 @@
     history.replaceState({}, '', next === 'track' ? '#track-order' : next === 'request' ? '#request-order' : '#home');
   }
 
-  async function trackOrder() {
-    error = '';
-    order = null;
-    if (!orderId.trim() || !phone.trim()) {
-      error = 'Enter both your order ID and phone number to continue.';
-      return;
-    }
-    loading = true;
-    try {
-      if (!GOOGLE_SHEET_API_URL) {
-        // Demo mode helps preview the interface. Replace the config URL to use live data.
-        await new Promise((resolve) => setTimeout(resolve, 650));
-        if (orderId.trim().toUpperCase() === 'SS-1024' && phone.trim().replace(/\D/g, '').slice(-10) === '9876543210') {
-          order = { orderId: 'SS-1024', customer: 'Aarav', item: 'Custom product boxes · 500 pcs', status: 'In production', updatedAt: '15 Dec 2026, 4:30 PM', expected: '20 Dec 2026', note: 'Your boxes are currently being produced. We’ll update this page after quality check.' };
-        } else {
-          error = 'We couldn’t find an order matching those details. Please check your order ID and phone number.';
-        }
-      } else {
-        const url = new URL(GOOGLE_SHEET_API_URL);
-        url.searchParams.set('orderId', orderId.trim());
-        url.searchParams.set('phone', phone.trim());
-        const response = await fetch(url.toString());
-        if (!response.ok) throw new Error('The order service is temporarily unavailable. Please try again.');
-        const data = await response.json();
-        if (!data.ok) throw new Error(data.message || 'No matching order was found.');
-        order = data.order;
-      }
-    } catch (e) {
-      error = e.message || 'Something went wrong. Please try again.';
-    } finally {
-      loading = false;
-    }
+  
+async function trackOrder() {
+  error = '';
+  order = null;
+
+  if (!orderId.trim() || !phone.trim()) {
+    error = 'Enter both your order ID and phone number to continue.';
+    return;
   }
 
+  loading = true;
 
-  async function submitRequest() {
-    requestError = '';
-    requestSent = false;
-    if (!requestName.trim() || !requestPhone.trim() || !requestItem.trim()) {
-      requestError = 'Please enter your name, phone number and what you would like us to make.';
+  try {
+    const data = await trackCustomerOrder(
+      orderId.trim(),
+      phone.trim()
+    );
+
+    if (!data.success || !data.order) {
+      error = data.message || 'Order not found. Please check your details.';
       return;
     }
-    if (!/^\+?[0-9\s()-]{10,16}$/.test(requestPhone.trim())) {
-      requestError = 'Please enter a valid phone number.';
-      return;
-    }
-    if (!GOOGLE_SHEET_API_URL) {
-      requestError = 'The order request form is not connected yet. Add your Google Apps Script URL in src/lib/config.js first.';
-      return;
-    }
-    requestLoading = true;
-    try {
-      const body = new URLSearchParams({ customer: requestName.trim(), phone: requestPhone.trim(), item: requestItem.trim(), details: requestDetails.trim() });
-      await fetch(GOOGLE_SHEET_API_URL, { method: 'POST', mode: 'no-cors', body });
-      // Apps Script cross-origin POST responses are opaque in browsers; show a submission acknowledgement.
-      requestSent = true;
-      requestName = ''; requestPhone = ''; requestItem = ''; requestDetails = '';
-    } catch (e) {
-      requestError = e.message || 'Something went wrong. Please try again.';
-    } finally { requestLoading = false; }
+
+    // Convert backend response into the format
+    // already used by your Svelte design.
+    order = {
+      orderId: data.order.orderId,
+      customer: data.order.customerName,
+      item: `${data.order.product} · ${data.order.quantity} pcs`,
+      status: data.order.orderStatus,
+      updatedAt: data.order.orderDate,
+      expected: data.order.expectedDelivery,
+      note: 'Your order information has been retrieved successfully.'
+    };
+
+  } catch (e) {
+    error = e.message || 'Something went wrong. Please try again.';
+  } finally {
+    loading = false;
   }
+}
+
+  
+
+async function submitRequest() {
+  requestError = '';
+  requestSent = false;
+
+  if (!requestName.trim() || !requestPhone.trim() || !requestItem.trim()) {
+    requestError = 'Please enter your name, phone number and product.';
+    return;
+  }
+
+  if (!/^\+?[0-9\s()-]{10,16}$/.test(requestPhone.trim())) {
+    requestError = 'Please enter a valid phone number.';
+    return;
+  }
+
+  requestLoading = true;
+
+  try {
+    const result = await submitCustomerOrder({
+      name: requestName.trim(),
+      phone: requestPhone.trim(),
+      product: requestItem.trim(),
+      quantity: 1,
+      details: requestDetails.trim()
+    });
+
+    if (!result.success) {
+      throw new Error(result.message || 'Order submission failed.');
+    }
+
+    requestSent = true;
+    requestName = '';
+    requestPhone = '';
+    requestItem = '';
+    requestDetails = '';
+
+  } catch (e) {
+    requestError = e.message || 'Something went wrong. Please try again.';
+  } finally {
+    requestLoading = false;
+  }
+}
+
 
   function stepIndex(status) {
     const s = String(status || '').toLowerCase();
@@ -105,6 +169,240 @@
   function formatStatus(status) {
     return String(status || '').replaceAll('_', ' ');
   }
+
+  async function loadAdminDashboard() {
+  dashboardLoading = true;
+  dashboardError = '';
+
+  try {
+    const token = sessionStorage.getItem('adminToken');
+
+    if (!token) {
+      throw new Error('Session expired. Please log in again.');
+    }
+
+    const result = await getAdminDashboard(token);
+
+    if (!result.success) {
+      throw new Error(result.message || 'Unable to load dashboard.');
+    }
+
+    dashboardData = result;
+  } catch (error) {
+    dashboardError = error.message || 'Something went wrong.';
+  } finally {
+    dashboardLoading = false;
+  }
+}
+
+async function loadPaymentHistory() {
+  paymentHistoryLoading = true;
+  paymentHistoryError = '';
+
+  try {
+    const token = sessionStorage.getItem('adminToken');
+
+    if (!token) {
+      throw new Error('Please log in again.');
+    }
+
+    const result = await getCustomerPaymentHistory(token);
+
+    if (!result.success) {
+      throw new Error(result.message || 'Unable to load payment history.');
+    }
+
+    paymentHistory = result.transactions;
+    paymentHistoryTotal = result.totalCollected;
+
+  } catch (error) {
+    paymentHistoryError =
+      error.message || 'Something went wrong.';
+
+  } finally {
+    paymentHistoryLoading = false;
+  }
+}
+
+let filteredPayments = $derived(
+  paymentHistory.filter((transaction) => {
+    const search = paymentSearch.toLowerCase().trim();
+
+    const matchesSearch =
+      transaction.orderId.toLowerCase().includes(search) ||
+      transaction.customerName.toLowerCase().includes(search);
+
+    const matchesMethod =
+      paymentMethodFilter === 'All' ||
+      transaction.paymentMethod === paymentMethodFilter;
+
+    const matchesDate =
+      !paymentDateFilter ||
+      transaction.dateKey === paymentDateFilter;
+
+    return matchesSearch && matchesMethod && matchesDate;
+  })
+);
+
+async function loadProductionOrders() {
+  productionLoading = true;
+  productionError = '';
+
+  try {
+    const token = sessionStorage.getItem('adminToken');
+
+    if (!token) {
+      throw new Error('Please log in again.');
+    }
+
+    const result = await getProductionOrders(token);
+
+    if (!result.success) {
+      throw new Error(
+        result.message || 'Unable to load production orders.'
+      );
+    }
+
+    productionOrders = result.orders;
+
+  } catch (error) {
+    productionError =
+      error.message || 'Something went wrong.';
+
+  } finally {
+    productionLoading = false;
+  }
+}
+
+const productionStages = $derived(
+  [
+    'Order Confirmed',
+    'Designing',
+    'Printing',
+    'Finishing',
+    'Ready for Delivery',
+    'Delivered'
+  ].map((stage) => ({
+    name: stage,
+    orders: productionOrders.filter(
+      (order) => order.orderStatus === stage
+    )
+  }))
+);
+
+async function handleApproveOrder(rowNumber) {
+  const confirmed = window.confirm(
+    'Are you sure you want to approve this order?'
+  );
+
+  if (!confirmed) return;
+
+  try {
+    const token = sessionStorage.getItem('adminToken');
+
+    if (!token) {
+      throw new Error('Please log in again.');
+    }
+
+    const result = await approveCustomerOrder(token, rowNumber);
+
+    if (!result.success) {
+      throw new Error(result.message);
+    }
+
+    alert(
+      'Order approved successfully! Order ID: ' + result.orderId
+    );
+
+    await loadAdminDashboard();
+
+  } catch (error) {
+    alert(error.message || 'Unable to approve order.');
+  }
+}
+
+async function handleUpdateStatus(rowNumber, status) {
+  try {
+    const token = sessionStorage.getItem('adminToken');
+
+    if (!token) {
+      throw new Error('Please log in again.');
+    }
+
+    const result = await updateCustomerOrderStatus(
+      token,
+      rowNumber,
+      status
+    );
+
+    if (!result.success) {
+      throw new Error(result.message);
+    }
+
+    // Immediately move the order to its new production stage
+    productionOrders = productionOrders.map((order) =>
+      order.rowNumber === rowNumber
+        ? { ...order, orderStatus: status }
+        : order
+    );
+
+    alert('Order status updated successfully!');
+
+    await loadAdminDashboard();
+
+  } catch (error) {
+    alert(error.message || 'Unable to update order status.');
+  }
+}
+
+function openPaymentForm(order) {
+  paymentOrder = order;
+  paymentTotal = String(order.totalAmount || '');
+  paymentAmount = '0';
+  paymentMethod = 'Cash';
+  paymentNotes = '';
+}
+
+async function handleSavePayment() {
+  if (!paymentOrder) return;
+
+  paymentSaving = true;
+
+  try {
+    const token = sessionStorage.getItem('adminToken');
+
+    if (!token) {
+      throw new Error('Please log in again.');
+    }
+
+    const result = await recordCustomerPayment(
+      token,
+      paymentOrder.rowNumber,
+      Number(paymentTotal),
+      Number(paymentAmount),
+      paymentMethod,
+      paymentNotes
+    );
+
+    if (!result.success) {
+      throw new Error(result.message);
+    }
+
+    alert(
+      'Payment saved successfully!\n' +
+      'Payment Status: ' + result.paymentStatus +
+      '\nOutstanding: ₹' + result.outstandingAmount
+    );
+
+    paymentOrder = null;
+    await loadAdminDashboard();
+
+  } catch (error) {
+    alert(error.message || 'Unable to save payment.');
+  } finally {
+    paymentSaving = false;
+  }
+}
 </script>
 
 <svelte:head>
@@ -179,6 +477,448 @@
       </div>
     </section><div class="tracker-bottom"><span>WE’LL BE IN TOUCH SOON.</span><button onclick={() => goTo('home')}>← Back to studio</button></div>
   </main>
+  {:else if page === 'admin'}
+  {#if isAdminLoggedIn}
+  <div class="admin-dashboard">
+
+    <div class="admin-header">
+      <div>
+        <h1>Admin Dashboard</h1>
+        <button
+  onclick={() => {
+    showPaymentHistory = !showPaymentHistory;
+
+    if (showPaymentHistory) {
+      loadPaymentHistory();
+    }
+  }}
+>
+  {showPaymentHistory ? 'Hide Payment History' : 'View Payment History'}
+</button>
+<button
+  onclick={() => {
+    showProductionBoard = !showProductionBoard;
+
+    if (showProductionBoard) {
+      loadProductionOrders();
+    }
+  }}
+>
+  {showProductionBoard ? 'Hide Production Board' : 'Production Board'}
+</button>
+        <p>Welcome back to Sembang Studio.</p>
+      </div>
+  
+      <button onclick={() => {
+        sessionStorage.removeItem('adminToken');
+        isAdminLoggedIn = false;
+        dashboardData = null;
+      }}>
+        Logout
+      </button>
+    </div>
+  
+    {#if dashboardLoading}
+      <p>Loading dashboard...</p>
+  
+    {:else if dashboardError}
+      <p class="error-message">{dashboardError}</p>
+      <button onclick={loadAdminDashboard}>Try Again</button>
+  
+    {:else if dashboardData}
+  
+      <h2>Order Overview</h2>
+  
+      <div class="dashboard-grid">
+        <div class="dashboard-card">
+          <h3>Total Orders</h3>
+          <p>{dashboardData.summary.totalOrders}</p>
+        </div>
+  
+        <div class="dashboard-card">
+          <h3>Pending Approvals</h3>
+          <p>{dashboardData.summary.pendingApprovals}</p>
+        </div>
+  
+        <div class="dashboard-card">
+          <h3>Confirmed Orders</h3>
+          <p>{dashboardData.summary.confirmedOrders}</p>
+        </div>
+  
+        <div class="dashboard-card">
+          <h3>In Production</h3>
+          <p>{dashboardData.summary.inProduction}</p>
+        </div>
+  
+        <div class="dashboard-card">
+          <h3>Completed Orders</h3>
+          <p>{dashboardData.summary.completedOrders}</p>
+        </div>
+      </div>
+  
+      <h2>Financial Overview</h2>
+  
+      <div class="dashboard-grid">
+        <div class="dashboard-card">
+          <h3>Total Revenue</h3>
+          <p>₹{dashboardData.summary.totalRevenue}</p>
+        </div>
+  
+        <div class="dashboard-card">
+          <h3>Amount Received</h3>
+          <p>₹{dashboardData.summary.amountReceived}</p>
+        </div>
+  
+        <div class="dashboard-card">
+          <h3>Outstanding Amount</h3>
+          <p>₹{dashboardData.summary.outstandingAmount}</p>
+        </div>
+      </div>
+  
+      <h2>Recent Orders</h2>
+  
+      <div class="orders-table">
+        <table>
+          <thead>
+            <tr>
+              <th>Order ID</th>
+              <th>Customer</th>
+              <th>Product</th>
+              <th>Quantity</th>
+              <th>Status</th>
+              <th>Payment Action</th>
+              <th>Payment</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+  
+          <tbody>
+            {#each dashboardData.recentOrders as order}
+              <tr>
+                <td>{order.orderId}</td>
+                <td>{order.customerName}</td>
+                <td>{order.product}</td>
+                <td>{order.quantity}</td>
+                <td>
+                  {#if order.approvalStatus === 'Approved'}
+                    <select
+                      value={order.orderStatus}
+                      onchange={(event) =>
+                        handleUpdateStatus(
+                          order.rowNumber,
+                          event.currentTarget.value
+                        )
+                      }
+                    >
+                      <option value="Order Confirmed">Order Confirmed</option>
+                      <option value="Designing">Designing</option>
+                      <option value="Printing">Printing</option>
+                      <option value="Finishing">Finishing</option>
+                      <option value="Ready for Delivery">Ready for Delivery</option>
+                      <option value="Delivered">Delivered</option>
+                    </select>
+                  {:else}
+                    <span>Awaiting Approval</span>
+                  {/if}
+                </td>
+                <td>
+                  {#if order.approvalStatus === 'Approved'}
+                    <button onclick={() => openPaymentForm(order)}>
+                      Manage Payment
+                    </button>
+                  {:else}
+                    <span>Approve first</span>
+                  {/if}
+                </td>
+                <td>{order.paymentStatus}</td>
+                <td>
+                  {#if order.approvalStatus === 'Pending'}
+                    <button onclick={() => handleApproveOrder(order.rowNumber)}>
+                      Approve
+                    </button>
+                  {:else}
+                    <span>Approved</span>
+                  {/if}
+                </td>
+              </tr>
+            {:else}
+              <tr>
+                <td colspan="8">No orders found.</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+
+      {#if showPaymentHistory}
+  <div class="payment-history-section">
+    <div class="payment-history-header">
+      <h2>Payment History</h2>
+      <h3>
+        Total Collected: ₹{paymentHistoryTotal.toLocaleString('en-IN')}
+      </h3>
+    </div>
+
+    <div class="payment-filters">
+
+      <input
+        type="text"
+        placeholder="Search Order ID or Customer..."
+        bind:value={paymentSearch}
+      />
+    
+      <select bind:value={paymentMethodFilter}>
+        <option value="All">All Payment Methods</option>
+        <option value="Cash">Cash</option>
+        <option value="UPI">UPI</option>
+        <option value="Bank Transfer">Bank Transfer</option>
+        <option value="Other">Other</option>
+      </select>
+    
+      <input
+        type="date"
+        bind:value={paymentDateFilter}
+      />
+    
+      <button
+        onclick={() => {
+          paymentSearch = '';
+          paymentMethodFilter = 'All';
+          paymentDateFilter = '';
+        }}
+      >
+        Clear Filters
+      </button>
+    
+    </div>
+
+    {#if paymentHistoryLoading}
+      <p>Loading payment history...</p>
+
+    {:else if paymentHistoryError}
+      <p class="error-message">{paymentHistoryError}</p>
+
+    {:else if paymentHistory.length === 0}
+      <p>No payment transactions found.</p>
+
+    {:else}
+      <div class="orders-table-wrapper">
+        <table class="orders-table">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Order ID</th>
+              <th>Customer</th>
+              <th>Amount Received</th>
+              <th>Payment Method</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            {#if filteredPayments.length === 0}
+            <tr>
+              <td colspan="6" style="text-align: center;">
+                No matching transactions found.
+              </td>
+            </tr>
+          {:else}
+            {#each filteredPayments as transaction}
+              <tr>
+                <td>{transaction.date}</td>
+                <td>{transaction.orderId}</td>
+                <td>{transaction.customerName}</td>
+                <td>
+                  ₹{transaction.paymentReceived.toLocaleString('en-IN')}
+                </td>
+                <td>{transaction.paymentMethod}</td>
+                <td>{transaction.notes || '-'}</td>
+              </tr>
+            {/each}
+            {/if}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+  </div>
+{/if}
+  
+    {/if}
+
+    {#if showProductionBoard}
+  <div class="production-board-section">
+
+    <div class="production-board-header">
+      <h2>Production Board</h2>
+      <p>Track every approved order through production.</p>
+    </div>
+
+    {#if productionLoading}
+      <p>Loading production orders...</p>
+
+    {:else if productionError}
+      <p class="error-message">{productionError}</p>
+
+    {:else}
+      <div class="production-board">
+
+        {#each productionStages as stage}
+          <div class="production-column">
+
+            <div class="production-column-header">
+              <h3>{stage.name}</h3>
+              <span>{stage.orders.length}</span>
+            </div>
+
+            {#if stage.orders.length === 0}
+              <p class="empty-production">
+                No orders in this stage.
+              </p>
+            {:else}
+
+              {#each stage.orders as order}
+                <div class="production-order-card">
+
+                  <strong>{order.orderId}</strong>
+
+                  <p>{order.customerName}</p>
+
+                  <p>
+                    <strong>Product:</strong> {order.product}
+                  </p>
+
+                  <p>
+                    <strong>Quantity:</strong> {order.quantity}
+                  </p>
+
+                  <p>
+                    <strong>Order Date:</strong> {order.orderDate}
+                  </p>
+
+                  <p>
+                    <strong>Expected Delivery:</strong>
+                    {order.expectedDelivery || 'Not set'}
+                  </p>
+
+                  <label>Update Production Stage</label>
+
+                  <select
+                    value={order.orderStatus}
+                    onchange={(event) =>
+                      handleUpdateStatus(
+                      order.rowNumber,
+                      event.currentTarget.value
+                     )
+                  }
+                  >
+                    <option value="Order Confirmed">Order Confirmed</option>
+                    <option value="Designing">Designing</option>
+                    <option value="Printing">Printing</option>
+                    <option value="Finishing">Finishing</option>
+                    <option value="Ready for Delivery">Ready for Delivery</option>
+                    <option value="Delivered">Delivered</option>
+                  </select>
+
+                </div>
+              {/each}
+
+            {/if}
+          </div>
+        {/each}
+
+      </div>
+    {/if}
+
+  </div>
+{/if}
+  
+    {#if paymentOrder}
+    <div class="payment-overlay">
+      <div class="payment-modal">
+  
+        <h2>Manage Payment</h2>
+  
+        <p>
+          Order: <strong>{paymentOrder.orderId}</strong>
+        </p>
+  
+        <p>
+          Customer: {paymentOrder.customerName}
+        </p>
+  
+        <label>Total Order Amount (₹)</label>
+        <input
+          type="number"
+          min="0.01"
+          step="0.01"
+          bind:value={paymentTotal}
+        />
+  
+        <label>Payment Received Now (₹)</label>
+        <input
+          type="number"
+          min="0"
+          step="0.01"
+          bind:value={paymentAmount}
+        />
+
+        <div class="payment-balance">
+          <p>
+            Previously Paid: ₹{Number(paymentOrder.amountPaid) || 0}
+          </p>
+        
+          <p>
+            Remaining After This Payment:
+            <strong>
+              ₹{
+                Number(paymentTotal || 0) -
+                (Number(paymentOrder.amountPaid) || 0) -
+                Number(paymentAmount || 0)
+              }
+            </strong>
+          </p>
+        </div>
+  
+        <label>Payment Method</label>
+        <select bind:value={paymentMethod}>
+          <option value="Cash">Cash</option>
+          <option value="UPI">UPI</option>
+          <option value="Bank Transfer">Bank Transfer</option>
+          <option value="Other">Other</option>
+        </select>
+  
+        <label>Notes</label>
+        <textarea
+          bind:value={paymentNotes}
+          placeholder="Optional payment notes..."
+        ></textarea>
+  
+        <div class="payment-actions">
+          <button
+            onclick={handleSavePayment}
+            disabled={paymentSaving}
+          >
+            {paymentSaving ? 'Saving...' : 'Save Payment'}
+          </button>
+  
+          <button
+            onclick={() => paymentOrder = null}
+            disabled={paymentSaving}
+          >
+            Cancel
+          </button>
+        </div>
+  
+      </div>
+    </div>
+  {/if}
+  </div>
+  {:else}
+  <AdminLogin onLogin={() => {
+    isAdminLoggedIn = true;
+    loadAdminDashboard();
+  }} />
+  {/if}
 {:else}
   <main class="tracker-page">
     <div class="tracker-top"><p class="eyebrow"><span class="eyebrow-dot"></span> CUSTOMER ORDER PORTAL</p><span>SEMBANG STUDIO / ORDER DESK</span></div>
@@ -213,4 +953,6 @@
   </main>
 {/if}
 
-<footer class="site-footer"><button class="wordmark footer-mark" onclick={() => goTo('home')}>SEMBANG<span>STUDIO</span><i>®</i></button><p>Thoughtful design. Meaningful experiences.</p><div class="footer-links"><a href="https://www.sembangstudio.com/" target="_blank" rel="noreferrer">Studio website ↗</a><a href="mailto:hello@sembangstudio.com">Email ↗</a><span>© 2026 SEMBANG STUDIO</span></div></footer>
+<footer class="site-footer"><button class="wordmark footer-mark" onclick={() => goTo('home')}>SEMBANG<span>STUDIO</span><i>®</i></button><p>Thoughtful design. Meaningful experiences.</p><div class="footer-links"><a href="https://www.sembangstudio.com/" target="_blank" rel="noreferrer">Studio website ↗</a><a href="mailto:hello@sembangstudio.com">Email ↗</a><span>© 2026 SEMBANG STUDIO</span></div><button onclick={() => goTo('admin')}>
+  Admin Login
+</button></footer>
